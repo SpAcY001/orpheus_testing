@@ -1,1 +1,40 @@
 .DS_Store
+
+# Checkpoints
+checkpoints_*/
+checkpoint-*/
+**/checkpoints_*/
+**/checkpoint-*/
+
+# Training artifacts
+wandb/
+*.log
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.so
+
+# Jupyter Notebook
+.ipynb_checkpoints
+
+# Model files (if you want to exclude large model files)
+*.safetensors
+*.pt
+*.bin
+*.pth
+
+# Environment
+venv/
+env/
+.venv/
+
+# IDE
+.vscode/
+.idea/
+
+# Preprocessed datasets (optional - uncomment if too large)
+# elise_training/elise_preprocessed_full/

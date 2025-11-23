@@ -1,0 +1,174 @@
+# Elise Dataset Fine-tuning Configuration
+# Full fine-tune on MrDragonFox/Elise dataset (1,195 samples, ~3 hours audio)
+# Hardware: 1× H200 GPU
+# Purpose: Validate pipeline, tokenization, and emotion handling before scaling to Hindi
+
+# ============================================================================
+# MODEL & DATASET
+# ============================================================================
+
+model_id: "canopylabs/orpheus-tts-0.1-pretrained"
+dataset_repo_id: "MrDragonFox/Elise"
+
+# ============================================================================
+# TOKEN IDS (Orpheus standard)
+# ============================================================================
+
+pad_token_id: 128263                      # <custom_token_7> - NEVER alias to EOS
+eos_token_ids: [128009, 128258]           # [EOT, EOS] - text end and audio end
+label_pad_token_id: -100                  # Masked positions in labels
+
+# ============================================================================
+# DATASET CONFIGURATION
+# ============================================================================
+
+train_split: "train"                      # Elise has only train split
+eval_holdout_pct: 0.05                    # Hold out 5% for validation (~60 samples)
+shuffle_seed: 42
+
+# ============================================================================
+# TRAINING HYPERPARAMETERS
+# ============================================================================
+
+num_epochs: 10                            # Full fine-tune: 10 epochs
+max_steps: -1                             # Use num_epochs (don't limit by steps)
+
+# Batch configuration (1× H200 GPU)
+per_device_train_batch_size: 2            # Per GPU batch size (H200 has 141GB memory)
+gradient_accumulation_steps: 8            # Accumulate gradients
+# Effective batch size: 2 × 8 = 16
+
+# Optimization
+learning_rate: 5.0e-5                     # Standard fine-tuning LR
+weight_decay: 0.01                        # L2 regularization
+lr_scheduler_type: "cosine"               # Cosine decay with warmup
+warmup_ratio: 0.05                        # 5% warmup steps
+
+# ============================================================================
+# COMPUTE OPTIMIZATION
+# ============================================================================
+
+bf16: true                                # BF16 mixed precision (H200 optimized)
+tf32: true                                # TF32 for matmul (Hopper architecture)
+gradient_checkpointing: true              # Memory efficiency
+flash_attn_impl: "eager"      # Use standard attention (flash_attn has compatibility issue)
+optim: "adamw_torch_fused"                # Fused AdamW (fastest on CUDA)
+
+# ============================================================================
+# DATA LOADING
+# ============================================================================
+
+dataloader_num_workers: 4                 # Parallel data loading
+pin_memory: true                          # Pin memory for faster H2D transfer
+
+# ============================================================================
+# CHECKPOINTING & LOGGING
+# ============================================================================
+
+output_dir: "checkpoints_elise_full"
+save_steps: 50                            # Save every 50 steps (~30 min on 1 H200)
+save_total_limit: 3                       # Keep last 3 checkpoints
+save_safetensors: true                    # Use safetensors format
+resume_from_checkpoint: null              # Set to checkpoint path to resume
+
+logging_steps: 10                         # Log every 10 steps
+logging_first_step: true                  # Log first step for debugging
+
+# ============================================================================
+# EVALUATION
+# ============================================================================
+
+evaluation_strategy: "steps"              # Evaluate periodically
+eval_steps: 50                            # Evaluate every 50 steps
+
+# ============================================================================
+# WEIGHTS & BIASES
+# ============================================================================
+
+wandb:
+  enabled: true
+  project: "orpheus-elise-finetune"
+  run_name: "elise-full-10ep-h200"
+
+# ============================================================================
+# SAMPLE GENERATION (Audio preview during eval)
+# ============================================================================
+
+eval_generation:
+  enabled: true                           # Generate samples during eval
+  every_n_evals: 1                        # Generate every evaluation
+  num_samples: 5                          # Number of samples to generate
+  max_new_tokens: 2048                    # Max audio length
+  temperature: 0.7                        # Sampling temperature
+  top_p: 0.9                              # Nucleus sampling
+  top_k: 0                                # No top-k filtering (0 = disabled)
+  seed: 1234                              # Reproducible generation
+  decode_audio: false                     # Set true when SNAC decoder available
+  sample_rate: 24000                      # SNAC output rate
+
+# Sample prompts - Testing Elise's 46 emotion tags
+# Format: Raw text with emotion tags (as in dataset)
+sample_prompts:
+  # Test 1: Common emotions
+  - "<laughs> This is absolutely hilarious! I can't stop laughing at what just happened."
+  - "<whispers> I need to tell you something very important, but please keep it a secret."
+  - "<sighs> I'm so tired of dealing with this situation every single day."
+  
+  # Test 2: Expressive sounds
+  - "<giggles> Oh my goodness, that's so cute! Look at those little puppies playing together."
+  - "<gasps> I can't believe you just did that! That was completely unexpected."
+  - "<coughs> Excuse me, I think I'm catching a cold. My throat feels terrible."
+  
+  # Test 3: Physical actions
+  - "Let me think about this for a moment. <clears throat> Okay, here's what I think we should do."
+  - "Wait, hold on a second. <clicks tongue> Something doesn't seem right about this plan."
+  - "<yawning> I'm sorry, I didn't sleep well last night. What were you saying?"
+  
+  # Test 4: Emotional states
+  - "<sadly> I miss the way things used to be. Everything feels so different now."
+  - "<nervous laughter> Well, this is awkward. I didn't expect to see you here today."
+  - "<laughs nervously> I hope this works out, but I'm honestly not very confident about it."
+  
+  # Test 5: Complex expressions
+  - "So there I was, completely stuck in traffic for three hours. <scoffs> And then my phone died."
+  - "You want to know the real truth? <breathes deeply> Fine, I'll tell you everything."
+  - "<stutters> I-I don't really know how to explain this properly. It's complicated."
+
+# ============================================================================
+# LORA CONFIGURATION (Optional - currently disabled for full fine-tune)
+# ============================================================================
+
+lora:
+  enabled: false                          # Set true to enable LoRA fine-tuning
+  r: 16                                   # LoRA rank
+  lora_alpha: 32                          # LoRA scaling (alpha/r = 2)
+  lora_dropout: 0.05                      # LoRA dropout
+  bias: "none"                            # Don't train bias
+  task_type: "CAUSAL_LM"                  # Causal language modeling
+  target_modules:                         # Target attention projections
+    - "q_proj"
+    - "k_proj"
+    - "v_proj"
+    - "o_proj"
+
+# ============================================================================
+# TRAINING ESTIMATES (1× H200 GPU)
+# ============================================================================
+# Dataset: 1,195 samples (train) → ~1,135 train, ~60 eval (95%/5% split)
+# Effective batch size: 16
+# Steps per epoch: 1,135 / 16 ≈ 71 steps
+# Total steps (10 epochs): ~710 steps
+# Evaluation frequency: every 50 steps → ~14 evaluations
+# Checkpoint frequency: every 50 steps → ~14 checkpoints (keeping last 3)
+# Expected duration: ~2-3 hours on 1× H200 GPU
+#
+# ============================================================================
+# CRITICAL NOTES
+# ============================================================================
+#
+# 1. This config handles 46 Elise emotion tags (not Orpheus's 10 tags)
+# 2. Training script extends tokenizer with SNAC codes + Elise emotions
+# 3. Model embeddings are resized to match extended tokenizer
+# 4. This prevents input_ids mismatch that caused gibberish in previous attempts
+# 5. After validation, scale to Hindi dataset with multi-GPU setup
+

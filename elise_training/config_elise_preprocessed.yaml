@@ -1,0 +1,133 @@
+# Elise Preprocessed Dataset Training Configuration
+# Training on SNAC-encoded sequences (already preprocessed)
+
+# ============================================================================
+# MODEL & DATASET
+# ============================================================================
+
+model_id: "canopylabs/orpheus-tts-0.1-pretrained"
+dataset_path: "elise_preprocessed_full"  # Local preprocessed dataset
+tokenizer_path: "elise_preprocessed_full/tokenizer"  # Extended tokenizer with 10 emotions
+
+# ============================================================================
+# TOKEN IDS (Orpheus standard from report.txt)
+# ============================================================================
+
+pad_token_id: 128263                      # <custom_token_7>
+eos_token_ids: [128009, 128258]           # [EOT, EOS] - text end and audio end
+label_pad_token_id: -100                  # Masked positions in labels
+
+# ============================================================================
+# DATASET CONFIGURATION
+# ============================================================================
+
+# Dataset is already preprocessed with input_ids and labels
+# No further tokenization or preprocessing needed!
+eval_holdout_pct: 0.05                    # Hold out 5% for validation (~60 samples)
+shuffle_seed: 42
+
+# ============================================================================
+# TRAINING HYPERPARAMETERS
+# ============================================================================
+
+num_epochs: 50                            # 50 epochs for proper training
+max_steps: -1                             # Use num_epochs
+
+# Batch configuration (1× H200 GPU)
+per_device_train_batch_size: 4            # Can use larger batch (no audio processing)
+gradient_accumulation_steps: 4            # Accumulate gradients
+# Effective batch size: 4 × 4 = 16
+
+# Optimization
+learning_rate: 2.0e-5                     # Conservative LR
+weight_decay: 0.01                        # L2 regularization
+lr_scheduler_type: "cosine"               # Cosine decay with warmup
+warmup_ratio: 0.05                        # 5% warmup steps
+
+# ============================================================================
+# COMPUTE OPTIMIZATION
+# ============================================================================
+
+bf16: true                                # BF16 mixed precision
+tf32: true                                # TF32 for matmul (Hopper)
+gradient_checkpointing: true              # Memory efficiency
+flash_attn_impl: "eager"                  # Standard attention (flash_attn compatibility issue)
+optim: "adamw_torch_fused"                # Fused AdamW
+
+# ============================================================================
+# DATA LOADING
+# ============================================================================
+
+dataloader_num_workers: 4                 # Parallel data loading
+pin_memory: true                          # Pin memory for faster transfer
+
+# ============================================================================
+# CHECKPOINTING & LOGGING
+# ============================================================================
+
+output_dir: "checkpoints_elise_preprocessed"
+save_steps: 50                            # Save every 50 steps
+save_total_limit: 3                       # Keep last 3 checkpoints
+save_safetensors: true
+resume_from_checkpoint: null
+
+logging_steps: 10                         # Log every 10 steps
+logging_first_step: true
+
+# ============================================================================
+# EVALUATION
+# ============================================================================
+
+evaluation_strategy: "steps"
+eval_steps: 50                            # Evaluate every 50 steps
+
+# ============================================================================
+# WEIGHTS & BIASES
+# ============================================================================
+
+wandb:
+  enabled: true
+  project: "orpheus-elise-preprocessed"
+  run_name: "elise-snac-50ep-corrected"
+
+# ============================================================================
+# SAMPLE GENERATION
+# ============================================================================
+
+eval_generation:
+  enabled: true
+  every_n_evals: 1
+  num_samples: 5
+  max_new_tokens: 700                     # ~8 seconds of audio
+  temperature: 0.7
+  top_p: 0.9
+  top_k: 0
+  seed: 1234
+  decode_audio: true                      # Enable audio decoding to W&B
+  sample_rate: 24000
+
+# Sample prompts for generation (text only - will be encoded)
+sample_prompts:
+  - "<laugh> Hello! This is absolutely hilarious! I can't stop laughing at this!"
+  - "<whisper> I need to tell you something very important quietly."
+  - "<sigh> I'm so tired of dealing with this situation every single day."
+  - "Good morning everyone. This is a neutral speech test without any emotions."
+  - "<excited> This is amazing! The model is working great and I'm so happy!"
+
+# ============================================================================
+# LORA (Disabled for full fine-tune)
+# ============================================================================
+
+lora:
+  enabled: false
+
+# ============================================================================
+# NOTES
+# ============================================================================
+# Dataset is already preprocessed with:
+# - input_ids: SOH + BOS + text + EOT + EOH + SOA + SOS + [SNAC codes] + EOS
+# - labels: [-100 for text] + [SNAC codes] + [EOS]
+# 
+# No tokenization or SNAC encoding needed during training!
+# Just load and train on the sequences.
+

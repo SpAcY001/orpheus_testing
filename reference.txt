@@ -1,0 +1,571 @@
+# src/train_orpheus.py
+import os, math, random, json, yaml
+from pathlib import Path
+from dataclasses import dataclass
+import datasets
+from datasets import load_dataset
+import torch
+from transformers import (
+    AutoTokenizer,
+    AutoModelForCausalLM,
+    Trainer,
+    TrainingArguments,
+)
+from data_collator import OrpheusDataCollator
+from callbacks import RankZeroWandBInit, build_callbacks, SampleGenConfig
+
+# Load environment variables from .env file if it exists
+def load_env_file():
+    """Load environment variables from .env file in parent or current directory."""
+    env_paths = [
+        Path(__file__).parent.parent / ".env",  # Parent directory
+        Path(__file__).parent / ".env",          # Current directory
+        Path.cwd() / ".env",                     # Working directory
+    ]
+    
+    for env_path in env_paths:
+        if env_path.exists():
+            print(f"📝 Loading environment from {env_path}")
+            with open(env_path) as f:
+                for line in f:
+                    line = line.strip()
+                    if line and not line.startswith('#') and '=' in line:
+                        key, value = line.split('=', 1)
+                        key, value = key.strip(), value.strip()
+                        
+                        # Map .env keys to expected environment variables
+                        if key == 'HF_TOKEN':
+                            os.environ['HUGGING_FACE_HUB_TOKEN'] = value
+                            print(f"✅ Set HUGGING_FACE_HUB_TOKEN from .env")
+                        elif key == 'WANDB_TOKEN':
+                            os.environ['WANDB_API_KEY'] = value
+                            print(f"✅ Set WANDB_API_KEY from .env")
+                        else:
+                            os.environ[key] = value
+            return True
+    return False
+
+# Load .env at startup
+load_env_file()
+
+def set_hopper_fastpath(tf32=True):
+    torch.backends.cuda.matmul.allow_tf32 = bool(tf32)
+    torch.backends.cudnn.allow_tf32 = bool(tf32)
+    # Optional: modern PyTorch
+    try:
+        torch.set_float32_matmul_precision("high")
+    except Exception:
+        pass
+
+def main():
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", type=str, required=True)
+    args = ap.parse_args()
+
+    cfg = yaml.safe_load(open(args.config))
+    set_hopper_fastpath(cfg.get("tf32", True))
+
+    # ===== W&B (rank-0 only) =====
+    wandb_cfg = cfg.get("wandb", {})
+    wz = RankZeroWandBInit(
+        project=wandb_cfg.get("project", "orpheus-train"),
+        run_name=wandb_cfg.get("run_name", "run"),
+    )
+    # Only init W&B if log_rank0_only is True (check if W&B is enabled)
+    if wandb_cfg.get("log_rank0_only", True):
+        wz.maybe_init()
+    else:
+        # Disable W&B completely
+        os.environ["WANDB_DISABLED"] = "true"
+
+    # ===== Tokenizer & model =====
+    from orpheus_constants import ALL_EMOTION_TAGS
+    
+    # CRITICAL: Load tokenizer (local or from Hub)
+    # The tokenizer is already configured with emotion tokens (156,950 vocab size)
+    tokenizer_path = cfg.get("tokenizer_path", cfg["dataset_repo_id"])
+    
+    # Get HF token from environment
+    hf_token = os.environ.get('HUGGING_FACE_HUB_TOKEN') or os.environ.get('HF_TOKEN')
+    
+    # Check if tokenizer path is local or from Hub
+    if os.path.exists(tokenizer_path):
+        print(f"📥 Loading tokenizer from local path: {tokenizer_path}")
+        tokenizer = AutoTokenizer.from_pretrained(
+            tokenizer_path,
+            trust_remote_code=True,
+            local_files_only=True
+        )
+    else:
+        print(f"📥 Loading tokenizer from HuggingFace Hub: {tokenizer_path}")
+        if not hf_token:
+            print("⚠️  WARNING: No HuggingFace token found in environment!")
+            print("   Set HUGGING_FACE_HUB_TOKEN or HF_TOKEN environment variable")
+        tokenizer = AutoTokenizer.from_pretrained(
+            tokenizer_path,
+            subfolder="tokenizer",
+            trust_remote_code=True,
+            token=hf_token
+        )
+    
+    # Verify pad token is set
+    if tokenizer.pad_token_id is None:
+        tokenizer.pad_token_id = cfg["pad_token_id"]
+        print(f"⚙️  Set pad_token_id to {cfg['pad_token_id']}")
+    
+    print(f"✅ Tokenizer loaded: {len(tokenizer)} tokens")
+    
+    # CRITICAL: Verify emotion tokens already exist (should NOT add new tokens)
+    # The preprocessed tokenizer already has all 10 emotion tags
+    print(f"🔍 Verifying {len(ALL_EMOTION_TAGS)} emotion special tokens...")
+    special_tokens_dict = {'additional_special_tokens': ALL_EMOTION_TAGS}
+    num_added = tokenizer.add_special_tokens(special_tokens_dict)
+    
+    if num_added > 0:
+        print(f"⚠️  WARNING: Added {num_added} new emotion tokens (expected 0!)")
+        print(f"   This suggests tokenizer from Hub doesn't have emotion tags pre-configured.")
+        print(f"   Vocab size after adding: {len(tokenizer)}")
+    else:
+        print(f"✅ All emotion tokens already exist in tokenizer (no duplicates)")
+    
+    # Save tokenizer to output dir for reference
+    os.makedirs(cfg["output_dir"], exist_ok=True)
+    tokenizer_save_path = os.path.join(cfg["output_dir"], "tokenizer")
+    tokenizer.save_pretrained(tokenizer_save_path)
+    print(f"💾 Saved tokenizer to {tokenizer_save_path}")
+    
+    # Validate tokenizer configuration
+    assert tokenizer.pad_token_id == cfg["pad_token_id"], \
+        f"Tokenizer pad_token_id mismatch: {tokenizer.pad_token_id} != {cfg['pad_token_id']}"
+    
+    assert len(tokenizer) > 150_000, \
+        f"Tokenizer too small ({len(tokenizer)} tokens). Need extended Orpheus tokenizer with SNAC codes!"
+    
+    # Verify all emotion tags are single tokens
+    for tag in ALL_EMOTION_TAGS:
+        token_ids = tokenizer.encode(tag, add_special_tokens=False)
+        if len(token_ids) != 1:
+            print(f"❌ ERROR: Emotion tag '{tag}' is not a single token! Got {len(token_ids)} tokens: {token_ids}")
+            raise ValueError(f"Emotion tag {tag} failed to register as single token!")
+    
+    print(f"✅ All {len(ALL_EMOTION_TAGS)} emotion tags validated as single tokens")
+
+    attn_impl = cfg.get("flash_attn_impl", "flash_attention_2")
+    model = AutoModelForCausalLM.from_pretrained(
+        cfg["model_id"],
+        dtype=torch.bfloat16 if cfg.get("bf16", True) else None,
+        attn_implementation=attn_impl,
+        token=hf_token,
+        trust_remote_code=True,
+    )
+
+    # CRITICAL: Resize token embeddings to match updated tokenizer (with emotion tokens)
+    print(f"📐 Resizing model embeddings from {model.get_input_embeddings().weight.shape[0]} to {len(tokenizer)} tokens...")
+    model.resize_token_embeddings(len(tokenizer))
+    print(f"✅ Model embeddings resized to {model.get_input_embeddings().weight.shape[0]} tokens")
+    
+    # Tie weights after resizing to avoid checkpoint loading warnings
+    try:
+        model.tie_weights()
+    except Exception:
+        pass
+    
+    # Stop tokens (for eval/generation), pad, cache for gradient ckpt
+    model.config.pad_token_id = cfg["pad_token_id"]
+    model.generation_config.eos_token_id = cfg["eos_token_ids"]
+    model.generation_config.pad_token_id = cfg["pad_token_id"]
+    model.config.use_cache = False  # needed for gradient_checkpointing
+
+    # ===== Optional: LoRA =====
+    if cfg.get("lora", {}).get("enabled", False):
+        from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
+        lcfg = LoraConfig(
+            r=cfg["lora"]["r"],
+            lora_alpha=cfg["lora"]["lora_alpha"],
+            lora_dropout=cfg["lora"]["lora_dropout"],
+            bias=cfg["lora"]["bias"],
+            task_type=cfg["lora"]["task_type"],
+            target_modules=cfg["lora"]["target_modules"],
+        )
+        # CRITICAL: Enable training for new emotion token embeddings
+        print("🔓 Enabling gradient for input embeddings (for new emotion tokens)...")
+        model.get_input_embeddings().weight.requires_grad = True
+        model = get_peft_model(model, lcfg)
+        print("✅ LoRA enabled with trainable emotion token embeddings")
+
+    # ===== Dataset (train / eval split) =====
+    train_split = cfg.get("train_split", "train")
+    
+    # Load train dataset
+    train_ds = load_dataset(cfg["dataset_repo_id"], split=train_split, trust_remote_code=False, token=hf_token)
+    
+    # Handle evaluation dataset
+    if cfg.get("eval_holdout_pct", 0) > 0:
+        # Create eval split from train data
+        split = train_ds.train_test_split(test_size=cfg["eval_holdout_pct"], seed=cfg.get("shuffle_seed", 42))
+        train_ds, eval_ds = split["train"], split["test"]
+        print(f"📊 Created eval split from train: {len(eval_ds):,} samples ({cfg['eval_holdout_pct']*100}%)")
+    else:
+        # Load validation split from dataset repo (if available)
+        eval_split = cfg.get("eval_split", "validation")
+        try:
+            eval_ds = load_dataset(cfg["dataset_repo_id"], split=eval_split, trust_remote_code=False, token=hf_token)
+            print(f"📊 Loaded validation split from repo: {len(eval_ds):,} samples")
+        except Exception as e:
+            print(f"⚠️  No validation split found in repo, eval disabled: {e}")
+            eval_ds = None
+
+    # Keep only the columns the Trainer will use
+    cols = ["input_ids", "labels"]  # attention_mask is created by collator
+    keep = [c for c in cols if c in train_ds.column_names]
+    train_ds = train_ds.remove_columns([c for c in train_ds.column_names if c not in keep])
+    if eval_ds is not None:
+        eval_ds = eval_ds.remove_columns([c for c in eval_ds.column_names if c not in keep])
+
+    # ===== Data collator: dynamic padding to batch max =====
+    collator = OrpheusDataCollator(
+        pad_token_id=cfg["pad_token_id"],
+        label_pad_token_id=cfg["label_pad_token_id"]
+    )
+
+    # ===== Training args =====
+    args_tr = TrainingArguments(
+        output_dir=cfg["output_dir"],
+        num_train_epochs=cfg["num_epochs"],
+        max_steps=cfg.get("max_steps", -1),
+        per_device_train_batch_size=cfg["per_device_train_batch_size"],
+        gradient_accumulation_steps=cfg["gradient_accumulation_steps"],
+        dataloader_num_workers=cfg.get("dataloader_num_workers", 8),
+        dataloader_pin_memory=cfg.get("pin_memory", True),
+        dataloader_drop_last=cfg.get("dataloader_drop_last", False),
+        group_by_length=cfg.get("group_by_length", False),
+        save_steps=cfg["save_steps"],
+        save_total_limit=cfg["save_total_limit"],
+        save_on_each_node=cfg.get("save_on_each_node", False),
+        logging_steps=cfg["logging_steps"],
+        eval_strategy=cfg.get("evaluation_strategy", "no") if eval_ds else "no",
+        eval_steps=cfg.get("eval_steps", 0) if eval_ds else None,
+        load_best_model_at_end=cfg.get("load_best_model_at_end", False),
+        metric_for_best_model=cfg.get("metric_for_best_model", "loss") if cfg.get("load_best_model_at_end", False) else None,
+        greater_is_better=cfg.get("greater_is_better", False) if cfg.get("load_best_model_at_end", False) else None,
+        learning_rate=cfg["learning_rate"],
+        weight_decay=cfg["weight_decay"],
+        lr_scheduler_type=cfg["lr_scheduler_type"],
+        warmup_ratio=cfg["warmup_ratio"],
+        gradient_checkpointing=cfg["gradient_checkpointing"],
+        bf16=cfg.get("bf16", True),
+        report_to=["wandb"] if (wandb_cfg.get("log_rank0_only", True) and int(os.environ.get("RANK", "0")) == 0) else "none",
+        optim=cfg.get("optim", "adamw_torch_fused"),
+        ddp_find_unused_parameters=False,
+        remove_unused_columns=False,
+        logging_first_step=True,
+        save_safetensors=True,
+        resume_from_checkpoint=cfg.get("resume_from_checkpoint"),  # Support resuming from checkpoint
+    )
+
+    # ===== Build callbacks with optional sample generation =====
+    sample_gen_cfg = None
+    if cfg.get("eval_generation", {}).get("enabled", False):
+        sg = cfg["eval_generation"]
+        sample_gen_cfg = SampleGenConfig(
+            every_n_evals=sg.get("every_n_evals", 1),
+            num_samples=sg.get("num_samples", 3),
+            max_new_tokens=sg.get("max_new_tokens", 4096),
+            temperature=sg.get("temperature", 0.7),
+            top_p=sg.get("top_p", 0.9),
+            top_k=sg.get("top_k", 0),
+            seed=sg.get("seed", 1234),
+            decode_audio=sg.get("decode_audio", True),
+            sample_rate=sg.get("sample_rate", 24000),
+        )
+
+    callbacks = build_callbacks(
+        tokenizer=tokenizer,
+        eos_token_ids=cfg["eos_token_ids"],
+        sample_gen_cfg=sample_gen_cfg,
+        sample_prompts=cfg.get("sample_prompts")
+    )
+
+    trainer = Trainer(
+        model=model,
+        args=args_tr,
+        train_dataset=train_ds,
+        eval_dataset=eval_ds,
+        tokenizer=tokenizer,
+        data_collator=collator,
+        callbacks=callbacks,
+    )
+
+    # Print training info on main process
+    if wz.active or (int(os.environ.get("RANK", "0")) == 0):
+        print("\n" + "="*60)
+        print(f"📊 Training Dataset: {len(train_ds):,} samples")
+        if eval_ds:
+            print(f"📊 Eval Dataset: {len(eval_ds):,} samples")
+        print(f"📊 Effective Batch Size: {cfg['per_device_train_batch_size']} × {cfg['gradient_accumulation_steps']} = {cfg['per_device_train_batch_size'] * cfg['gradient_accumulation_steps']}")
+        print(f"📊 Max Steps: {cfg.get('max_steps', 'None (will use num_epochs)')}")
+        print(f"📊 Save Steps: {cfg['save_steps']}")
+        print(f"📊 Eval Steps: {cfg['eval_steps']}")
+        print(f"📊 Output Dir: {cfg['output_dir']}")
+        print("="*60 + "\n")
+
+    trainer.train()
+    
+    # Save final checkpoint
+    if wz.active or (int(os.environ.get("RANK", "0")) == 0):
+        print("\n" + "="*60)
+        print("💾 Saving final model and tokenizer...")
+        print("="*60 + "\n")
+
+if __name__ == "__main__":
+    main()
+
+# Veena3 Indic Orpheus Training Configuration
+# Full 30-epoch training on 445K samples (8× H200 GPUs)
+# Dataset: bharathkumar1922001/veena3-indic-orpheus-snac (private)
+
+# ============================================================================
+# MODEL & DATASET
+# ============================================================================
+
+model_id: "canopylabs/3b-hi-pretrain-research_release"
+dataset_repo_id: "bharathkumarK/veena3-indic-orpheus-snac"
+
+# Tokenizer configuration - CRITICAL: Load from local configured tokenizer
+# The tokenizer already has 10 emotion tags configured (156,950 tokens)
+# Path is relative to repo root (one level up from training/)
+tokenizer_path: "../orpheus_tokenizer_configured"
+
+# ============================================================================
+# TOKEN IDS (must match orpheus_constants.py)
+# ============================================================================
+
+pad_token_id: 128263                      # <custom_token_7> - NEVER alias to EOS
+eos_token_ids: [128009, 128258]           # [EOT, EOS] - text end and audio end
+label_pad_token_id: -100                  # Masked positions in labels
+
+# ============================================================================
+# DATASET CONFIGURATION
+# ============================================================================
+
+train_split: "train"                      # Use dataset's train split (422,804 samples)
+eval_split: "validation"                  # Use dataset's validation split (22,253 samples)
+eval_holdout_pct: 0                       # Don't create holdout from train (use validation split instead)
+# Note: Dataset structure:
+#   - train: 422,804 samples (95%)
+#   - validation: 22,253 samples (5%)
+# If eval_holdout_pct > 0, will create eval from train instead of using validation split
+
+# ============================================================================
+# TRAINING HYPERPARAMETERS
+# ============================================================================
+
+num_epochs: 30                            # Full training: 30 epochs
+max_steps: -1                             # Use num_epochs (don't limit by steps)
+
+# Batch configuration (8× H200 GPUs)
+per_device_train_batch_size: 4            # Per GPU batch size
+gradient_accumulation_steps: 4            # Accumulate gradients
+# Effective global batch size: 4 × 4 × 8 = 128
+
+# Optimization
+learning_rate: 2.0e-5                     # Conservative LR for stability
+weight_decay: 0.01                        # L2 regularization
+lr_scheduler_type: "cosine"               # Cosine decay with warmup
+warmup_ratio: 0.05                        # 5% warmup steps
+
+# ============================================================================
+# COMPUTE OPTIMIZATION
+# ============================================================================
+
+bf16: true                                # BF16 mixed precision (H200 optimized)
+tf32: true                                # TF32 for matmul (Hopper architecture)
+gradient_checkpointing: true              # Enable for 3B model memory efficiency
+flash_attn_impl: "flash_attention_2"      # Flash Attention 2.x
+optim: "adamw_torch_fused"                # Fused AdamW (fastest on CUDA)
+
+# ============================================================================
+# DATA LOADING
+# ============================================================================
+
+dataloader_num_workers: 8                 # Parallel data loading per GPU
+pin_memory: true                          # Pin memory for faster H2D transfer
+dataloader_drop_last: false               # Keep all samples
+group_by_length: false                    # Don't group (already preprocessed efficiently)
+
+# ============================================================================
+# CHECKPOINTING
+# ============================================================================
+
+output_dir: "checkpoints_veena3_xml_attr_full"
+save_steps: 500                           # Save every 500 steps (~1 hour)
+save_total_limit: 3                       # Keep only last 3 checkpoints (disk space)
+save_on_each_node: false                  # Save only on main node
+save_safetensors: true                    # Use safetensors format
+resume_from_checkpoint: null              # Set to checkpoint path to resume
+
+# ============================================================================
+# LOGGING & EVALUATION
+# ============================================================================
+
+logging_steps: 50                         # Log every 50 steps
+logging_first_step: true                  # Log first step for debugging
+
+# Evaluation configuration
+evaluation_strategy: "steps"              # Evaluate periodically
+eval_steps: 5000                          # Evaluate every 5000 steps (~10 hours)
+load_best_model_at_end: false             # Don't load best (memory intensive)
+metric_for_best_model: "loss"             # Track validation loss
+greater_is_better: false                  # Lower loss is better
+
+# ============================================================================
+# WEIGHTS & BIASES
+# ============================================================================
+
+wandb:
+  project: "veena3-orpheus-refined"
+  run_name: "veena3-indic-full-30ep"
+  log_rank0_only: true                    # CRITICAL: Only rank 0 logs to W&B
+
+# ============================================================================
+# SAMPLE GENERATION (Audio preview during eval)
+# ============================================================================
+
+eval_generation:
+  enabled: true                           # Generate audio samples during eval
+  every_n_evals: 1                        # Generate every evaluation
+  num_samples: 7                          # Number of samples to generate
+  max_new_tokens: 4096                    # Max audio length (~17 seconds at 24kHz)
+  temperature: 0.7                        # Sampling temperature
+  top_p: 0.9                              # Nucleus sampling
+  top_k: 0                                # No top-k filtering (0 = disabled)
+  seed: 1234                              # Reproducible generation
+  decode_audio: true                      # Decode SNAC → WAV
+  sample_rate: 24000                      # SNAC output rate
+
+# Sample prompts for generation - Testing speaker differentiation, language diversity, and emotion control
+# CRITICAL: Must use exact format from preprocessing: <speaker_name>: <emotion> text
+# Format: <speaker_name>: <emotion> text (emotion tag can be at start, middle, or end)
+# 8 speakers: lipakshi, reet, Nandini, Nilay, vardan, anika, adarsh, krishna
+# Languages: English, Hindi, Telugu (testing multilingual capability)
+# 10 emotions: <angry>, <curious>, <excited>, <giggle>, <laugh>, <laugh_harder>, <scream>, <sigh>, <sing>, <whisper>
+sample_prompts:
+  # Test 1: Emotion at START - Different speakers, English (longer sentences)
+  - speaker_name: "lipakshi"
+    normalized_text: "<laugh> Welcome to the Orpheus training demo! I'm so excited to show you what we've been working on for the past several months. The results have exceeded all of our expectations."
+  - speaker_name: "reet"
+    normalized_text: "<excited> This is absolutely amazing, I can't believe it actually works this well! After all the challenges we faced during development, seeing it come together like this is incredibly rewarding and fulfilling."
+  
+  # Test 2: Emotion at END - Speaker differentiation (longer sentences)
+  - speaker_name: "Nandini"
+    normalized_text: "You know what, I have to tell you about what happened yesterday at the office. My colleague tried to fix the printer by hitting it with a stapler, and it actually started working again. That was honestly the funniest thing I've ever heard <giggle>"
+  - speaker_name: "Nilay"
+    normalized_text: "We've tried everything possible to resolve this situation, reached out to everyone we could think of, and exhausted all available options. But at the end of the day, I suppose that's just the way things are sometimes, and we have to accept it <sigh>"
+  
+  # Test 3: Emotion in MIDDLE - Complex placement (longer sentences)
+  - speaker_name: "vardan"
+    normalized_text: "So we were in the middle of this incredibly important presentation to the board of directors, right? Everything was going smoothly until our manager stood up, looked at everyone seriously, and then he said <laugh> we should just give up and order pizza instead! The entire room went silent for a moment before everyone burst out laughing."
+  - speaker_name: "anika"
+    normalized_text: "I need you to pay very close attention to what I'm about to share with you right now. The information I'm about to disclose is extremely sensitive and confidential. Listen carefully now <whisper> this is very important and could change everything we've been planning for the upcoming quarter."
+  
+  # Test 4: ANGRY emotion - Testing emotional intensity (longer sentences)
+  - speaker_name: "adarsh"
+    normalized_text: "<angry> This is completely unacceptable behavior, and I will not tolerate it any longer! You've been warned multiple times about following proper procedures and maintaining professional standards. I expected better from someone with your experience and qualifications."
+  - speaker_name: "krishna"
+    normalized_text: "I've been patient, I've been understanding, I've given you countless opportunities to improve and make things right. But after everything that's happened, after all the broken promises and missed deadlines, how dare you <angry> speak to me that way and act as if nothing is your responsibility!"
+  
+  # Test 5: Multilingual - HINDI samples (longer sentences)
+  - speaker_name: "lipakshi"
+    normalized_text: "<excited> यह बहुत अच्छा है! मैं इसके बारे में बहुत खुश हूं और मुझे विश्वास नहीं हो रहा है कि हमने इतना अच्छा काम किया है। यह हमारी मेहनत का फल है।"  # "This is very good! I'm very happy about this and can't believe we did such good work. This is the fruit of our hard work."
+  - speaker_name: "reet"
+    normalized_text: "मैंने पिछले कुछ महीनों से इस पर काम किया है और आखिरकार नतीजे आने शुरू हो गए हैं। मुझे यह <laugh> बहुत पसंद है और मुझे लगता है कि हम सही दिशा में जा रहे हैं। यह वाकई में शानदार है।"  # "I've been working on this for the past few months and finally the results are starting to come. I really like this and I think we're going in the right direction. This is really wonderful."
+  
+  # Test 6: Multilingual - TELUGU samples (longer sentences)
+  - speaker_name: "Nandini"
+    normalized_text: "<excited> ఇది చాలా బాగుంది! మనం చేసిన పని నిజంగా అద్భుతంగా ఉంది. నేను ఈ ఫలితాలను చూసి చాలా సంతోషంగా ఉన్నాను. మనం కష్టపడిన విధానం చాలా బాగా పని చేసింది."  # "This is very good! The work we did is truly amazing. I'm very happy seeing these results. The way we worked hard has worked out very well."
+  - speaker_name: "Nilay"
+    normalized_text: "గత కొన్ని వారాలుగా మనం దీనిపై పనిచేస్తున్నాము మరియు చివరకు మంచి ఫలితాలు వస్తున్నాయి. నాకు ఇది <excited> చాలా ఇష్టం మరియు మనం సరైన మార్గంలో వెళ్తున్నామని నమ్ముతున్నాను. ఇది నిజంగా గొప్పది."  # "We've been working on this for the past few weeks and finally good results are coming. I really like this and I believe we're going on the right path. This is truly great."
+  
+  # Test 7: Neutral baseline (no emotion) - Testing speaker identity only (longer sentences)
+  - speaker_name: "vardan"
+    normalized_text: "Good morning everyone, and welcome to today's presentation. We're going to be discussing the quarterly results, reviewing our key performance indicators, and outlining the strategic initiatives for the upcoming fiscal period. Please feel free to ask questions at any time during the presentation."
+  - speaker_name: "anika"
+    normalized_text: "The weather forecast predicts rain for tomorrow afternoon, with temperatures ranging between fifteen and twenty degrees Celsius. There's also a possibility of thunderstorms in the evening hours, so please make sure to carry an umbrella if you're planning to go out."
+  
+  # Test 8: Rare emotions - Testing full emotion range (longer sentences)
+  - speaker_name: "adarsh"
+    normalized_text: "<curious> I wonder what would happen if we tried this completely different approach to solving the problem? We've been doing things the same way for years now, and maybe it's time to think outside the box and explore some unconventional solutions that nobody has considered before."
+  - speaker_name: "krishna"
+    normalized_text: "Oh my god, the building is on fire and smoke is filling up the hallways! We need to get out of here immediately before it's too late! Help me <scream> somebody help! We need emergency services right now, this is not a drill!"
+  
+  # Test 9: Singing and laughing harder (longer sentences)
+  - speaker_name: "lipakshi"
+    normalized_text: "<sing> La la la, what a wonderful day it is today! The sun is shining brightly in the clear blue sky, the birds are chirping their beautiful melodies, and everything just feels absolutely perfect right now. Life couldn't be any better!"
+  - speaker_name: "reet"
+    normalized_text: "So you're not going to believe what happened next. After everything we went through, after all the chaos and confusion, the exact same mistake happened all over again in the exact same way! And then it happened again <laugh_harder> I couldn't stop laughing for like ten minutes straight! My stomach was hurting from laughing so much!"
+  
+  # Test 10: Code-switching (English + Hindi/Telugu) (longer sentences)
+  - speaker_name: "Nandini"
+    normalized_text: "<giggle> Okay fine, you win this argument, मैं मान गई! I have to admit that you were right all along and I was being too stubborn. आपकी बात बिल्कुल सही थी और मुझे पहले ही मान लेना चाहिए था। Next time I'll listen to your advice from the beginning!"
+  - speaker_name: "Nilay"
+    normalized_text: "You know what? I have to say this project turned out way better than any of us could have ever imagined. Really <excited> ఇది నిజంగా అద్భుతం! మనం అనుకున్నదానికంటే చాలా మంచిగా వచ్చింది. The team did an incredible job and we should all be proud of what we've accomplished together!"
+
+# ============================================================================
+# LORA CONFIGURATION (Optional - currently disabled)
+# ============================================================================
+
+lora:
+  enabled: false                          # Set true to enable LoRA fine-tuning
+  r: 16                                   # LoRA rank
+  lora_alpha: 32                          # LoRA scaling (alpha/r = 2)
+  lora_dropout: 0.05                      # LoRA dropout
+  bias: "none"                            # Don't train bias
+  task_type: "CAUSAL_LM"                  # Causal language modeling
+  target_modules:                         # Target attention projections
+    - "q_proj"
+    - "k_proj"
+    - "v_proj"
+    - "o_proj"
+
+# ============================================================================
+# MISCELLANEOUS
+# ============================================================================
+
+shuffle_seed: 42                          # Dataset shuffle seed
+
+# ============================================================================
+# TRAINING ESTIMATES
+# ============================================================================
+
+# Dataset size: 422,804 training samples
+# Global batch size: 128
+# Steps per epoch: 422,804 / 128 ≈ 3,303 steps
+# Total steps (30 epochs): ~99,090 steps
+# Evaluation frequency: every 5,000 steps → ~20 evaluations
+# Checkpoint frequency: every 500 steps → ~198 checkpoints (keeping last 3)
+# Expected duration: ~36 hours on 8× H200 GPUs
+
+# ============================================================================
+# NOTES
+# ============================================================================
+
+# 1. Dataset is already preprocessed with:
+#    - input_ids: Full sequence (text + audio SNAC codes)
+#    - labels: Text masked with -100, audio codes visible
+#    - Tokenizer with 156,950 tokens (includes 10 emotion tags)
+#
+# 2. Training objective:
+#    - Model learns to generate audio SNAC codes after text input
+#    - Text prefix is masked (not trained on)
+#    - Only trains on: SNAC audio codes + EOS token
+#
+# 3. Sequence structure (from preprocessing):
+#    SOH + BOS + <speaker>: <emotion> {text} + EOT + EOH + SOA + SOS + [SNAC codes] + EOS
+#
+# 4. CRITICAL: OnlyAudioAfterSOS logits processor prevents text tokens
+#    from being generated after SOS (Start-of-Speech) token
+#
+# 5. Stop tokens for generation:
+#    - 128009 (EOT) - end of text turn
+#    - 128258 (EOS) - end of speech (audio terminator)
