@@ -1,0 +1,27 @@
+[
+  {
+    "text": "नमस्ते, आज का दिन कैसा रहा?",
+    "speaker": "Aarvi",
+    "emotion": null
+  },
+  {
+    "text": "वाह! यह तो शानदार खबर है!",
+    "speaker": "Asha",
+    "emotion": "excited"
+  },
+  {
+    "text": "हा हा हा, बहुत मज़ेदार!",
+    "speaker": "Bittu",
+    "emotion": "laugh"
+  },
+  {
+    "text": "मुझे आपकी मदद चाहिए।",
+    "speaker": "Mira",
+    "emotion": null
+  },
+  {
+    "text": "यह बहुत अच्छा विचार है!",
+    "speaker": "Aarvi",
+    "emotion": "excited"
+  }
+]
