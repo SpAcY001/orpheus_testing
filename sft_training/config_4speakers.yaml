@@ -1,0 +1,58 @@
+# 4Speakers SFT Training Config
+# Base: 3b Hindi Pretrain
+# Hardware: 8x H100
+
+# Model
+model_name_or_path: "canopylabs/orpheus-3b-0.1-pretrained"
+trust_remote_code: true
+
+# Data
+dataset_path: "/alloc/sft_training/preprocessed_4speakers"
+train_split: "train"
+eval_split: "validation"
+
+# Output
+output_dir: "/alloc/sft_training/checkpoints_4speakers"
+logging_dir: "/alloc/sft_training/logs"
+
+# Training (optimized for 8x H100)
+num_train_epochs: 10
+per_device_train_batch_size: 2  # 2 per GPU -> effective 64
+per_device_eval_batch_size: 4
+gradient_accumulation_steps: 4  # Effective batch: 2*4*8 = 64
+learning_rate: 2e-5
+warmup_steps: 500
+weight_decay: 0.01
+
+# Optimization
+fp16: true
+gradient_checkpointing: true
+max_grad_norm: 1.0
+
+# Logging & Evaluation
+logging_steps: 1000
+eval_steps: 1000
+save_steps: 1000
+save_total_limit: 3
+eval_strategy: "steps"
+save_strategy: "steps"
+load_best_model_at_end: true
+metric_for_best_model: "eval_loss"
+
+# W&B (with audio logging)
+report_to: "wandb"
+run_name: "4speakers_sft_3b_hi"
+
+# Multi-GPU
+dataloader_num_workers: 4
+ddp_find_unused_parameters: false
+
+# Generation (for callbacks)
+generation_max_length: 4096
+generation_config:
+  max_new_tokens: 2048
+  repetition_penalty: 1.1
+  temperature: 0.8
+  top_p: 0.9
+  do_sample: true
+

@@ -5,10 +5,12 @@ checkpoints_*/
 checkpoint-*/
 **/checkpoints_*/
 **/checkpoint-*/
+sft_training/checkpoints_4speakers/
 
 # Training artifacts
 wandb/
 *.log
+sft_training/*.log
 
 # Python cache
 __pycache__/
@@ -36,5 +38,16 @@ env/
 .vscode/
 .idea/
 
-# Preprocessed datasets (optional - uncomment if too large)
-# elise_training/elise_preprocessed_full/
+# Large data files
+sft_data/raw_dataset/
+sft_data/dataset/
+
+# Preprocessed datasets (already on HF)
+sft_training/preprocessed_4speakers/
+
+# Other large/temporary
+fireredtts/
+dataset_analysis/
+tmp/
+data/
+logs/
