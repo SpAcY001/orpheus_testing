@@ -1,0 +1,61 @@
+# 4Speakers SFT Training Config with Emotion Special Tokens
+# Base: 3b Hindi Pretrain
+# Hardware: 8x H100
+# Dataset: 124k samples with emotion tags as single tokens
+
+# Model - base model (will be extended with new tokens)
+# Using Hindi-specific pretrained model for better Hindi/Hinglish performance
+model_name_or_path: "canopylabs/3b-hi-pretrain-research_release"
+trust_remote_code: true
+
+# Data - preprocessed with emotion special tokens
+dataset_path: "/alloc/sft_training/preprocessed_4speakers_emotions"
+tokenizer_path: "/alloc/sft_training/preprocessed_4speakers_emotions/tokenizer"
+train_split: "train"
+eval_split: "validation"
+
+# Output
+output_dir: "/alloc/sft_training/checkpoints_emotions"
+logging_dir: "/alloc/sft_training/logs_emotions"
+
+# Training (optimized for 8x H100)
+num_train_epochs: 10
+per_device_train_batch_size: 2  # 2 per GPU -> effective 64
+per_device_eval_batch_size: 4
+gradient_accumulation_steps: 4  # Effective batch: 2*4*8 = 64
+learning_rate: 2e-5
+warmup_steps: 500
+weight_decay: 0.01
+
+# Optimization
+fp16: false
+bf16: true
+gradient_checkpointing: true
+max_grad_norm: 1.0
+
+# Logging & Evaluation
+logging_steps: 100
+eval_steps: 1000
+save_steps: 1000
+save_total_limit: 5
+eval_strategy: "steps"
+save_strategy: "steps"
+load_best_model_at_end: true
+metric_for_best_model: "eval_loss"
+
+# W&B (with audio logging)
+report_to: "wandb"
+run_name: "4speakers_emotions_sft"
+
+# Multi-GPU
+dataloader_num_workers: 4
+ddp_find_unused_parameters: false
+
+# Generation (for callbacks)
+generation_max_length: 4096
+generation_config:
+  max_new_tokens: 2048
+  repetition_penalty: 1.1
+  temperature: 0.7
+  top_p: 0.9
+  do_sample: true

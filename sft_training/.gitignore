@@ -1,0 +1,29 @@
+# Logs
+*.log
+wandb/
+
+# Preprocessed data (uploaded to HuggingFace separately)
+preprocessed_*/
+
+# Checkpoints (uploaded to HuggingFace separately)
+checkpoints_*/
+
+# Test outputs
+test_*.wav
+tokenization_roundtrip.wav
+validation_outputs/
+manual_inference_outputs/
+test_batch_output/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# IDE
+.vscode/
+.idea/
+
+# Misc
+logs_*/
+

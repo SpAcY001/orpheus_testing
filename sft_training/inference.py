@@ -188,11 +188,12 @@ class OrpheusTTS:
         Returns:
             Audio array or None if generation failed
         """
-        # Format prompt
+        # Format prompt - MUST match training format exactly!
+        # Training uses "Aarvi:" NOT "<Aarvi>:"
         if emotion:
-            prompt = f"<{speaker}>: <{emotion}> {text}"
+            prompt = f"{speaker}: <{emotion}> {text}"
         else:
-            prompt = f"<{speaker}>: {text}"
+            prompt = f"{speaker}: {text}"
         
         print(f"Prompt: {prompt}")
         
