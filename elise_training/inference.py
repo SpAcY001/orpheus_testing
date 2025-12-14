@@ -190,8 +190,8 @@ def generate_audio(
             return audio, snac_token_ids
     else:
         if not snac_model:
-            print("\n⚠️  SNAC model not loaded - cannot decode to audio")
-            print("💡 SNAC codes were generated successfully!")
+            print("\nSNAC model not loaded - cannot decode to audio")
+            print("SNAC codes were generated successfully!")
         print(f"💾 SNAC token IDs: {snac_token_ids[:50]}{'...' if len(snac_token_ids) > 50 else ''}")
     
     return None, snac_token_ids

@@ -45,7 +45,7 @@ def load_and_extend_tokenizer(model_id: str, hf_token: str = None):
     CRITICAL: This prevents input_ids mismatch that causes gibberish output
     """
     print(f"\n{'='*60}")
-    print(f"📥 Loading tokenizer from: {model_id}")
+    print(f"Loading tokenizer from: {model_id}")
     print(f"{'='*60}\n")
     
     # Load base tokenizer
@@ -56,21 +56,21 @@ def load_and_extend_tokenizer(model_id: str, hf_token: str = None):
     )
     
     original_vocab_size = len(tokenizer)
-    print(f"📊 Original tokenizer vocab size: {original_vocab_size:,}")
+    print(f"Original tokenizer vocab size: {original_vocab_size:,}")
     
-    # CRITICAL: Add SNAC codes (7 codebooks × 4096 tokens = 28,672 tokens)
-    print(f"\n🔧 Adding {NUM_SNAC_TOKENS:,} SNAC audio tokens...")
+    # Add SNAC codes (7 codebooks x 4096 tokens = 28,672 tokens)
+    print(f"\nAdding {NUM_SNAC_TOKENS:,} SNAC audio tokens...")
     snac_tokens = [f"<snac_{i}>" for i in range(NUM_SNAC_TOKENS)]
     num_added_snac = tokenizer.add_tokens(snac_tokens, special_tokens=False)
-    print(f"✅ Added {num_added_snac:,} SNAC tokens")
+    print(f"Added {num_added_snac:,} SNAC tokens")
     
-    # CRITICAL: Add Elise emotion tags (46 emotions)
-    print(f"\n🔧 Adding {NUM_EMOTION_TAGS} Elise emotion special tokens...")
+    # Add Elise emotion tags (46 emotions)
+    print(f"\nAdding {NUM_EMOTION_TAGS} Elise emotion special tokens...")
     print("Emotions:", ", ".join(ALL_ELISE_EMOTION_TAGS[:5]), "...", ALL_ELISE_EMOTION_TAGS[-1])
     
     special_tokens_dict = {'additional_special_tokens': ALL_ELISE_EMOTION_TAGS}
     num_added_emotions = tokenizer.add_special_tokens(special_tokens_dict)
-    print(f"✅ Added {num_added_emotions} emotion special tokens")
+    print(f"Added {num_added_emotions} emotion special tokens")
     
     # Set pad token
     tokenizer.pad_token_id = PAD_TOKEN_ID
@@ -79,22 +79,22 @@ def load_and_extend_tokenizer(model_id: str, hf_token: str = None):
     total_added = new_vocab_size - original_vocab_size
     
     print(f"\n{'='*60}")
-    print(f"✅ Tokenizer extended successfully!")
-    print(f"📊 Original vocab: {original_vocab_size:,}")
-    print(f"📊 New vocab: {new_vocab_size:,}")
-    print(f"📊 Total tokens added: {total_added:,} (SNAC: {num_added_snac:,} + Emotions: {num_added_emotions})")
+    print(f"Tokenizer extended successfully!")
+    print(f"Original vocab: {original_vocab_size:,}")
+    print(f"New vocab: {new_vocab_size:,}")
+    print(f"Total tokens added: {total_added:,} (SNAC: {num_added_snac:,} + Emotions: {num_added_emotions})")
     print(f"{'='*60}\n")
     
-    # CRITICAL: Validate all emotion tags are single tokens
-    print("🔍 Validating emotion tags are single tokens...")
+    # Validate all emotion tags are single tokens
+    print("Validating emotion tags are single tokens...")
     for tag in ALL_ELISE_EMOTION_TAGS:
         token_ids = tokenizer.encode(tag, add_special_tokens=False)
         if len(token_ids) != 1:
             raise ValueError(
-                f"❌ ERROR: Emotion tag '{tag}' is not a single token! "
+                f"ERROR: Emotion tag '{tag}' is not a single token! "
                 f"Got {len(token_ids)} tokens: {token_ids}"
             )
-    print(f"✅ All {NUM_EMOTION_TAGS} emotion tags validated as single tokens\n")
+    print(f"All {NUM_EMOTION_TAGS} emotion tags validated as single tokens\n")
     
     return tokenizer
 
@@ -102,7 +102,7 @@ def load_and_extend_tokenizer(model_id: str, hf_token: str = None):
 def prepare_dataset(cfg: dict, tokenizer, hf_token: str = None):
     """Load and prepare Elise dataset"""
     print(f"\n{'='*60}")
-    print(f"📥 Loading dataset: {cfg['dataset_repo_id']}")
+    print(f"Loading dataset: {cfg['dataset_repo_id']}")
     print(f"{'='*60}\n")
     
     # Load dataset - remove audio column to avoid decoding issues
@@ -112,13 +112,13 @@ def prepare_dataset(cfg: dict, tokenizer, hf_token: str = None):
         token=hf_token
     )
     
-    print(f"📊 Total samples: {len(train_ds):,}")
-    print(f"📊 Columns: {train_ds.column_names}")
+    print(f"Total samples: {len(train_ds):,}")
+    print(f"Columns: {train_ds.column_names}")
     
     # Remove audio column - we only need text for this training
     if 'audio' in train_ds.column_names:
         train_ds = train_ds.remove_columns(['audio'])
-        print(f"📊 Removed audio column (only using text)")
+        print(f"Removed audio column (only using text)")
     
     # Create eval split if needed
     if cfg.get("eval_holdout_pct", 0) > 0:
@@ -130,11 +130,11 @@ def prepare_dataset(cfg: dict, tokenizer, hf_token: str = None):
         # Remove audio from eval split too
         if 'audio' in eval_ds.column_names:
             eval_ds = eval_ds.remove_columns(['audio'])
-        print(f"📊 Train samples: {len(train_ds):,}")
-        print(f"📊 Eval samples: {len(eval_ds):,}")
+        print(f"Train samples: {len(train_ds):,}")
+        print(f"Eval samples: {len(eval_ds):,}")
     else:
         eval_ds = None
-        print(f"📊 No evaluation split created")
+        print(f"No evaluation split created")
     
     print(f"{'='*60}\n")
     
@@ -167,7 +167,7 @@ def main():
         wz.maybe_init()
     else:
         os.environ["WANDB_DISABLED"] = "true"
-        print("⏭️  W&B disabled via config")
+        print("W&B disabled via config")
     
     # ===== Load and extend tokenizer =====
     tokenizer = load_and_extend_tokenizer(cfg["model_id"], hf_token)
@@ -176,11 +176,11 @@ def main():
     os.makedirs(cfg["output_dir"], exist_ok=True)
     tokenizer_save_path = os.path.join(cfg["output_dir"], "tokenizer")
     tokenizer.save_pretrained(tokenizer_save_path)
-    print(f"💾 Saved extended tokenizer to: {tokenizer_save_path}\n")
+    print(f"Saved extended tokenizer to: {tokenizer_save_path}\n")
     
     # ===== Load model =====
     print(f"{'='*60}")
-    print(f"📥 Loading model: {cfg['model_id']}")
+    print(f"Loading model: {cfg['model_id']}")
     print(f"{'='*60}\n")
     
     attn_impl = cfg.get("flash_attn_impl", "flash_attention_2")
@@ -195,9 +195,9 @@ def main():
     original_embed_size = model.get_input_embeddings().weight.shape[0]
     
     # CRITICAL: Resize model embeddings to match extended tokenizer
-    print(f"📐 Resizing model embeddings from {original_embed_size:,} to {len(tokenizer):,} tokens...")
+    print(f"Resizing model embeddings from {original_embed_size:,} to {len(tokenizer):,} tokens...")
     model.resize_token_embeddings(len(tokenizer))
-    print(f"✅ Model embeddings resized to {model.get_input_embeddings().weight.shape[0]:,} tokens\n")
+    print(f"Model embeddings resized to {model.get_input_embeddings().weight.shape[0]:,} tokens\n")
     
     # Tie weights after resizing
     try:
@@ -212,7 +212,7 @@ def main():
     model.config.use_cache = False  # Needed for gradient checkpointing
     
     # Enable gradient for new token embeddings
-    print("🔓 Enabling gradient for input embeddings (for new tokens)...")
+    print("Enabling gradient for input embeddings (for new tokens)...")
     model.get_input_embeddings().weight.requires_grad = True
     
     # ===== Optional: LoRA =====
@@ -220,7 +220,7 @@ def main():
         from peft import LoraConfig, get_peft_model
         
         print(f"\n{'='*60}")
-        print("🔧 Applying LoRA configuration...")
+        print("Applying LoRA configuration...")
         print(f"{'='*60}\n")
         
         lcfg = LoraConfig(
@@ -232,7 +232,7 @@ def main():
             target_modules=cfg["lora"]["target_modules"],
         )
         model = get_peft_model(model, lcfg)
-        print("✅ LoRA enabled\n")
+        print("LoRA enabled\n")
     
     # ===== Dataset =====
     train_ds, eval_ds = prepare_dataset(cfg, tokenizer, hf_token)
@@ -309,19 +309,19 @@ def main():
     # Print training info
     if wz.active or (int(os.environ.get("RANK", "0")) == 0):
         print("\n" + "="*60)
-        print(f"🚀 Starting Elise Fine-tuning")
+        print(f"Starting Elise Fine-tuning")
         print("="*60)
-        print(f"📊 Train samples: {len(train_ds):,}")
+        print(f"Train samples: {len(train_ds):,}")
         if eval_ds:
-            print(f"📊 Eval samples: {len(eval_ds):,}")
-        print(f"📊 Tokenizer vocab: {len(tokenizer):,}")
-        print(f"📊 Model embeddings: {model.get_input_embeddings().weight.shape[0]:,}")
-        print(f"📊 Batch size (per device): {cfg['per_device_train_batch_size']}")
-        print(f"📊 Gradient accumulation: {cfg['gradient_accumulation_steps']}")
-        print(f"📊 Effective batch size: {cfg['per_device_train_batch_size'] * cfg['gradient_accumulation_steps']}")
-        print(f"📊 Learning rate: {cfg['learning_rate']}")
-        print(f"📊 Epochs: {cfg['num_epochs']}")
-        print(f"📊 Output dir: {cfg['output_dir']}")
+            print(f"Eval samples: {len(eval_ds):,}")
+        print(f"Tokenizer vocab: {len(tokenizer):,}")
+        print(f"Model embeddings: {model.get_input_embeddings().weight.shape[0]:,}")
+        print(f"Batch size (per device): {cfg['per_device_train_batch_size']}")
+        print(f"Gradient accumulation: {cfg['gradient_accumulation_steps']}")
+        print(f"Effective batch size: {cfg['per_device_train_batch_size'] * cfg['gradient_accumulation_steps']}")
+        print(f"Learning rate: {cfg['learning_rate']}")
+        print(f"Epochs: {cfg['num_epochs']}")
+        print(f"Output dir: {cfg['output_dir']}")
         print("="*60 + "\n")
     
     # Train!
@@ -330,12 +330,11 @@ def main():
     # Save final checkpoint
     if wz.active or (int(os.environ.get("RANK", "0")) == 0):
         print("\n" + "="*60)
-        print("💾 Saving final model and tokenizer...")
+        print("Saving final model and tokenizer...")
         trainer.save_model(cfg["output_dir"])
-        print(f"✅ Saved to: {cfg['output_dir']}")
+        print(f"Saved to: {cfg['output_dir']}")
         print("="*60 + "\n")
 
 
 if __name__ == "__main__":
     main()
-
