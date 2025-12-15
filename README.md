@@ -172,7 +172,7 @@ python3 inference.py \
   --output audio.wav
 ```
 
-**Same pipeline - just different dataset!**
+**We will be using the same pipeline - just different dataset**
 
 ---
 
