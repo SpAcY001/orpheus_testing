@@ -1,5 +1,7 @@
 # Elise Pipeline 
 
+elsie trainig is the root folder, others are pocs kept as is for reference, config_elise_preprocessed.yaml is the latest config used to train the model. Training script - train_preprocessed.py
+
 Tokenization validated, model trained, audio generation working!
 
 ---
