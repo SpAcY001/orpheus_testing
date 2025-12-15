@@ -1,8 +1,6 @@
 # Elise Pipeline 
 
-## Status: PRODUCTION READY & VALIDATED
-
-All objectives accomplished. Tokenization validated, model trained, audio generation working!
+Tokenization validated, model trained, audio generation working!
 
 ---
 
@@ -46,16 +44,16 @@ Reconstructed Audio (9.98s, max=0.23)
 **Result**: PERFECT reconstruction - tokenization is verified.
 
 ### Model Training
-- ✅ Converges properly (4.26 → 3.45)
-- ✅ Generates valid SNAC tokens
-- ✅ Stops at EOS token correctly
-- ✅ Variable length outputs (4-10s)
+- Converges properly (4.26 → 3.45)
+- Generates valid SNAC tokens
+- Stops at EOS token correctly
+- Variable length outputs (4-10s)
 
 ### Audio Generation
-- ✅ Multiple emotions working
-- ✅ Amplitude levels comparable to ground truth
-- ✅ Decoder produces clean audio
-- ✅ W&B audio logging enabled
+- Multiple emotions working
+- Amplitude levels comparable to ground truth
+- Decoder produces clean audio
+- W&B audio logging enabled
 
 ---
 
@@ -151,7 +149,7 @@ Added SNAC decoding to callbacks:
 
 ---
 
-## 🚀 Ready for Hindi Dataset
+## Ready for Hindi Dataset
 
 ### Preprocessing
 ```bash
