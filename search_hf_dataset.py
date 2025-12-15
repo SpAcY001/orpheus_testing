@@ -6,7 +6,7 @@ Search for the dataset on HuggingFace
 from huggingface_hub import login, HfApi, list_datasets
 
 # Login
-HF_TOKEN = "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"
+HF_TOKEN = ""
 login(token=HF_TOKEN)
 
 api = HfApi()
